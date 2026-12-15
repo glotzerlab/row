@@ -9,6 +9,7 @@ use serde_json::Value;
 use shell_quote::{Quote, QuoteExt};
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -35,6 +36,7 @@ pub(crate) struct BashScriptBuilder<'a> {
     workspace_path: &'a Path,
     directory_values: &'a HashMap<PathBuf, Value>,
     preamble: &'a str,
+    user_args: &'a [OsString],
     launchers: &'a HashMap<String, Launcher>,
 }
 
@@ -63,6 +65,7 @@ impl<'a> BashScriptBuilder<'a> {
             workspace_path,
             directory_values,
             preamble: "",
+            user_args: &[],
             launchers,
         }
     }
@@ -70,6 +73,12 @@ impl<'a> BashScriptBuilder<'a> {
     /// Add a preamble.
     pub(crate) fn with_preamble(mut self, preamble: &'a str) -> Self {
         self.preamble = preamble;
+        self
+    }
+
+    /// Append these arguments to each execution of the action command.
+    pub(crate) fn with_user_args(mut self, user_args: &'a [OsString]) -> Self {
+        self.user_args = user_args;
         self
     }
 
@@ -169,6 +178,7 @@ trap 'printf %s\\n "${{directories[@]}}" | {row_executable} scan --no-progress -
         Ok(result)
     }
 
+    /// Expand the action command and append the user arguments.
     fn execution(&self) -> Result<String, Error> {
         let command = self.action.command();
 
@@ -209,6 +219,13 @@ trap 'printf %s\\n "${{directories[@]}}" | {row_executable} scan --no-progress -
             return Err(Error::TooManyProcessLaunchers(self.action.name().into()));
         }
 
+        // Quote separately from the template so arguments are emitted as literal words.
+        let mut user_args = String::new();
+        for arg in self.user_args {
+            user_args.push(' ');
+            user_args.push_quoted(shell_quote::Bash, arg);
+        }
+
         if contains_directory {
             if self.contains_json_pointer() {
                 // When JSON pointers are present, produce one line per directory.
@@ -218,7 +235,7 @@ trap 'printf %s\\n "${{directories[@]}}" | {row_executable} scan --no-progress -
                     let _ = writeln!(
                         result,
                         r#"
-{launcher_prefix}{current_command} || {{ >&2 echo "[ERROR row::action] Error executing command."; exit 2; }}
+{launcher_prefix}{current_command}{user_args} || {{ >&2 echo "[ERROR row::action] Error executing command."; exit 2; }}
 "#
                     );
                 }
@@ -232,7 +249,7 @@ trap 'printf %s\\n "${{directories[@]}}" | {row_executable} scan --no-progress -
                     r#"
 for directory in "${{directories[@]}}"
 do
-    {launcher_prefix}{command} || {{ >&2 echo "[ERROR row::action] Error executing command."; exit 2; }}
+    {launcher_prefix}{command}{user_args} || {{ >&2 echo "[ERROR row::action] Error executing command."; exit 2; }}
 done
 "#
                 ))
@@ -250,7 +267,7 @@ done
             );
             Ok(format!(
                 r#"
-{launcher_prefix}{command} || {{ >&2 echo "[row] Error executing command."; exit 1; }}
+{launcher_prefix}{command}{user_args} || {{ >&2 echo "[row] Error executing command."; exit 1; }}
 "#
             ))
         } else {
@@ -343,6 +360,7 @@ impl Scheduler for Bash {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
     ) -> Result<String, Error> {
         BashScriptBuilder::new(
             &self.cluster.name,
@@ -352,6 +370,7 @@ impl Scheduler for Bash {
             directory_values,
             &self.launchers,
         )
+        .with_user_args(user_args)
         .build()
     }
 
@@ -362,10 +381,17 @@ impl Scheduler for Bash {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
         should_terminate: Arc<AtomicBool>,
     ) -> Result<Option<u32>, Error> {
         debug!("Executing '{}' in bash.", action.name());
-        let script = self.make_script(action, directories, workspace_path, directory_values)?;
+        let script = self.make_script(
+            action,
+            directories,
+            workspace_path,
+            directory_values,
+            user_args,
+        )?;
 
         let mut child = Command::new("bash")
             .stdin(Stdio::piped())
@@ -621,6 +647,44 @@ mod tests {
 
     #[test]
     #[parallel]
+    fn execution_appends_user_args_after_template_expansion() {
+        let (mut action, directories, launchers) = setup();
+        let directory_values = HashMap::from([
+            (directories[0].clone(), json!({"value": 1})),
+            (directories[1].clone(), json!({"value": 2})),
+            (directories[2].clone(), json!({"value": 3})),
+        ]);
+        let user_args = [OsString::from("--label"), OsString::from("{directory}")];
+
+        for (template, expected_commands) in [
+            ("command {directory}", &["command $directory"][..]),
+            (
+                "command {directory} {/value}",
+                &["command a 1", "command b 2", "command c 3"],
+            ),
+            ("command {directories}", &[r#"command "${directories[@]}""#]),
+        ] {
+            action.command = Some(template.into());
+            let script = BashScriptBuilder::new(
+                "cluster",
+                &action,
+                &directories,
+                Path::new(""),
+                &directory_values,
+                &launchers,
+            )
+            .with_user_args(&user_args)
+            .build()
+            .expect("Valid script.");
+
+            for command in expected_commands {
+                assert!(script.contains(&format!("{command} --label $'{{directory}}' ||")));
+            }
+        }
+    }
+
+    #[test]
+    #[parallel]
     fn execution_openmp() {
         let (mut action, directories, launchers) = setup();
         action.resources.processes = Some(Processes::PerSubmission(1));
@@ -793,7 +857,7 @@ mod tests {
         let (action, directories, launchers) = setup();
         let cluster = Cluster::default();
         let script = Bash::new(cluster, launchers)
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("Valid script");
         println!("{script}");
 

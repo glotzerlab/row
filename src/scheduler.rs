@@ -6,6 +6,7 @@ pub mod slurm;
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -22,6 +23,7 @@ pub trait Scheduler {
     * `directories`: The directories to include in the submission.
     * `workspace_path`: The relative path to the workspace directory from the workflow root.
     * `directory_values`: Maps directory names to JSON values.
+    * `user_args`: Arguments to append to each action command.
 
     `make_script` must use expand `{workspace_path`} and `{\JSON pointer}`
     templates in the action's command.
@@ -38,6 +40,7 @@ pub trait Scheduler {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
     ) -> Result<String, Error>;
 
     /** Submit a job to the scheduler.
@@ -48,6 +51,7 @@ pub trait Scheduler {
     * `directories`: The directories to include in the submission.
     * `workspace_path`: The relative path to the workspace directory from the workflow root.
     * `directory_values`: Maps directory names to JSON values.
+    * `user_args`: Arguments to append to each action command.
     * `should_terminate`: Set to true when the user terminates the process.
 
     # Returns
@@ -63,6 +67,10 @@ pub trait Scheduler {
     Returns `Err(crate::Error)` on error, which may be due to a non-zero exit
     status from the submission.
     */
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Submission also needs the workflow root and termination flag"
+    )]
     fn submit(
         &self,
         workflow_root: &Path,
@@ -70,6 +78,7 @@ pub trait Scheduler {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
         should_terminate: Arc<AtomicBool>,
     ) -> Result<Option<u32>, Error>;
 
