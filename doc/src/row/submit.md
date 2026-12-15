@@ -2,7 +2,7 @@
 
 Usage:
 ```bash
-row submit [OPTIONS] [DIRECTORIES]
+row submit [OPTIONS] [DIRECTORIES]... [-- <USER_ARGS>...]
 ```
 
 `row submit` submits jobs to the scheduler. First it determines the
@@ -17,7 +17,15 @@ to see the specific directory groups that will be submitted.
 ## `[DIRECTORIES]`
 
 Submit eligible jobs for these specific directories. By default, **row** submits
-the entire workspace.
+the entire workspace. List directories before `--`. Directory names must not start
+with a hyphen (`-`).
+
+## `<USER_ARGS>`
+
+Arguments after `--` are appended to each selected action command in order.
+Quote values with spaces as you would when running the command directly.
+Use `--dry-run` before `--` to inspect the resulting script.
+
 ## `[OPTIONS]`
 
 ### `--action`
@@ -65,4 +73,8 @@ Skip the interactive confirmation.
 * Submit jobs on specific directories:
   ```bash
   row submit directory1 directory2
+  ```
+* Pass arguments to an action command:
+  ```bash
+  row submit --action analyze dir1 -- --label "sample one"
   ```
