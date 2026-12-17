@@ -286,7 +286,8 @@ pub enum Commands {
     `row submit` submits jobs to the scheduler. First it determines the
     status of all the given directories for the selected actions. Then it
     forms groups and submits one job for each group. Pass `--dry-run` to see
-    the script(s) that will be submitted.
+    the script(s) that will be submitted. Arguments after `--` are appended to
+    each action command.
 
     EXAMPLES
 
@@ -313,6 +314,10 @@ pub enum Commands {
     * Submit jobs on specific directories:
 
       row submit directory1 directory2
+
+    * Pass arguments to an action command:
+
+      row submit --action analyze dir1 -- --label "sample one"
     */
     Submit(submit::Arguments),
 
