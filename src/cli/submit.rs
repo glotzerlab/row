@@ -10,6 +10,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 use std::collections::HashSet;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::prelude::*;
 use std::io::{self, IsTerminal};
@@ -33,8 +34,13 @@ pub struct Arguments {
     action: String,
 
     /// Select directories to summarize (defaults to all).
+    /// Directory names must not start with a hyphen.
     #[arg(add=ArgValueCandidates::new(autocomplete::get_directory_candidates))]
     directories: Vec<PathBuf>,
+
+    /// Arguments to append to each action command after --.
+    #[arg(last = true, value_name = "USER_ARGS")]
+    user_args: Vec<OsString>,
 
     /// Skip confirmation check.
     #[arg(long, display_order = 0, env = "ROW_YES", hide_env = true)]
@@ -177,6 +183,7 @@ pub fn submit<W: Write>(
                 directories,
                 &project.workflow().workspace.path,
                 project.state().values(),
+                &args.user_args,
             )?;
 
             write!(output, "{script}")?;
@@ -277,6 +284,7 @@ pub fn submit<W: Write>(
             directories,
             &project.workflow().workspace.path,
             project.state().values(),
+            &args.user_args,
             Arc::clone(&should_terminate),
         );
 

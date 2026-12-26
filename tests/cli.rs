@@ -6,7 +6,9 @@ use assert_fs::TempDir;
 use assert_fs::prelude::*;
 use predicates::prelude::*;
 use serial_test::parallel;
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 
 pub const DATA_DIRECTORY_NAME: &str = ".row";
 
@@ -534,6 +536,83 @@ fn submit() -> Result<(), Box<dyn std::error::Error>> {
         .success()
         .stdout(predicate::str::is_match("(?m)^one +10 +0 +0 +0")?)
         .stdout(predicate::str::is_match("(?m)^two +0 +0 +10 +0")?);
+
+    Ok(())
+}
+
+#[test]
+#[parallel]
+fn submit_dry_run_with_user_args() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    setup_sample_workflow(&temp, 2)?;
+
+    cargo_bin_cmd!("row")
+        .args([
+            "submit",
+            "--cluster",
+            "none",
+            "--action",
+            "one",
+            "--dry-run",
+            "dir1",
+            "--",
+            "--help",
+            "sample one",
+        ])
+        .current_dir(temp.path())
+        .env("ROW_HOME", "/not/a/path")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "touch workspace/$directory/one --help $'sample one' ||",
+        ));
+    assert!(!temp.path().join("workspace/dir1/one").exists());
+
+    Ok(())
+}
+
+#[test]
+#[parallel]
+fn submit_forwards_exact_user_args() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    temp.child("workspace/selected").create_dir_all()?;
+    temp.child("workspace/other").create_dir_all()?;
+    temp.child("workflow.toml").write_str(
+        r#"
+[[action]]
+name = "capture"
+command = "bash capture.sh {directory}"
+products = ["args"]
+"#,
+    )?;
+    temp.child("capture.sh").write_str(
+        r#"directory=$1
+shift
+printf '%s\0' "$@" > "workspace/$directory/args"
+"#,
+    )?;
+    let mut user_args = ["--dry-run", "--", "", "sample one", "'\"*;$HOME{directory}"]
+        .map(OsString::from)
+        .to_vec();
+    user_args.push(OsString::from_vec(vec![0xff]));
+
+    cargo_bin_cmd!("row")
+        .args(["submit", "--cluster", "none", "--yes", "selected", "--"])
+        .args(&user_args)
+        .current_dir(temp.path())
+        .env("ROW_HOME", "/not/a/path")
+        .assert()
+        .success();
+
+    let expected_args: Vec<u8> = user_args
+        .into_iter()
+        .flat_map(|arg| arg.into_vec().into_iter().chain([0]))
+        .collect();
+    assert_eq!(
+        fs::read(temp.path().join("workspace/selected/args"))?,
+        expected_args
+    );
+    assert!(!temp.path().join("workspace/other/args").exists());
 
     Ok(())
 }

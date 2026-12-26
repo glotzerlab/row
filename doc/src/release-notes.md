@@ -4,6 +4,9 @@
 
 *Added:*
 
+* Accept user arguments in `row submit`: `row submit ... -- <user args>`. Forward them
+  to all submitted action commands: `<command> <directories> <user args>` (#485).
+
 *Changed:*
 
 *Deprecated:*

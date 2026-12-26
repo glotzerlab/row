@@ -4,6 +4,7 @@
 use log::{debug, error, trace, warn};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
@@ -77,6 +78,7 @@ impl Scheduler for Slurm {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
     ) -> Result<String, Error> {
         let mut preamble = String::with_capacity(512);
         let mut user_partition = &None;
@@ -216,6 +218,7 @@ impl Scheduler for Slurm {
             directory_values,
             &self.launchers,
         )
+        .with_user_args(user_args)
         .with_preamble(&preamble)
         .build()
     }
@@ -227,6 +230,7 @@ impl Scheduler for Slurm {
         directories: &[PathBuf],
         workspace_path: &Path,
         directory_values: &HashMap<PathBuf, Value>,
+        user_args: &[OsString],
         should_terminate: Arc<AtomicBool>,
     ) -> Result<Option<u32>, Error> {
         debug!("Submitting '{}' with sbatch.", action.name());
@@ -241,7 +245,13 @@ impl Scheduler for Slurm {
             return Err(Error::Interrupted);
         }
 
-        let script = self.make_script(action, directories, workspace_path, directory_values)?;
+        let script = self.make_script(
+            action,
+            directories,
+            workspace_path,
+            directory_values,
+            user_args,
+        )?;
 
         let mut child = Command::new("sbatch")
             .stdin(Stdio::piped())
@@ -397,10 +407,29 @@ mod tests {
 
     #[test]
     #[parallel]
+    fn script_with_user_args() {
+        let (action, directories, slurm) = setup();
+        let user_args = [OsString::from("--label"), OsString::from("sample one")];
+        let script = slurm
+            .make_script(
+                &action,
+                &directories,
+                Path::new(""),
+                &HashMap::new(),
+                &user_args,
+            )
+            .expect("valid script");
+
+        assert!(script.starts_with("#!/bin/bash\n#SBATCH --job-name=action"));
+        assert!(script.contains("command $directory --label $'sample one' ||"));
+    }
+
+    #[test]
+    #[parallel]
     fn default() {
         let (action, directories, slurm) = setup();
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -420,7 +449,7 @@ mod tests {
         slurm.cluster.submit_options = vec!["--option=value".to_string()];
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -443,7 +472,7 @@ mod tests {
         action.resources.processes = Some(Processes::PerDirectory(3));
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -464,7 +493,7 @@ mod tests {
         );
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -485,7 +514,7 @@ mod tests {
         );
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -500,7 +529,7 @@ mod tests {
             });
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -513,7 +542,7 @@ mod tests {
             .and_modify(|submit_options| submit_options.output_file_path = None);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -526,7 +555,7 @@ mod tests {
             .and_modify(|submit_options| submit_options.output_file_path = Some("dir/".into()));
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -547,7 +576,7 @@ mod tests {
         );
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -563,7 +592,7 @@ mod tests {
         action.resources.threads_per_process = Some(5);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -578,7 +607,7 @@ mod tests {
         action.resources.gpus_per_process = Some(5);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -594,7 +623,7 @@ mod tests {
         action.resources.gpus_per_process = Some(5);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -622,7 +651,7 @@ mod tests {
         let slurm = Slurm::new(cluster, launchers.by_cluster("cluster"));
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -631,7 +660,7 @@ mod tests {
         action.resources.memory_per_cpu_mb = Some(2);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -640,7 +669,13 @@ mod tests {
         action.resources.memory_per_cpu_mb = Some(10);
 
         assert!(matches!(
-            slurm.make_script(&action, &directories, &PathBuf::default(), &HashMap::new()),
+            slurm.make_script(
+                &action,
+                &directories,
+                &PathBuf::default(),
+                &HashMap::new(),
+                &[]
+            ),
             Err(Error::TooMuchMemory(_, _))
         ));
     }
@@ -668,7 +703,7 @@ mod tests {
         action.resources.gpus_per_process = Some(1);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -677,7 +712,7 @@ mod tests {
         action.resources.memory_per_gpu_mb = Some(4);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -686,7 +721,13 @@ mod tests {
         action.resources.memory_per_gpu_mb = Some(20);
 
         assert!(matches!(
-            slurm.make_script(&action, &directories, &PathBuf::default(), &HashMap::new()),
+            slurm.make_script(
+                &action,
+                &directories,
+                &PathBuf::default(),
+                &HashMap::new(),
+                &[]
+            ),
             Err(Error::TooMuchMemory(_, _))
         ));
     }
@@ -714,7 +755,7 @@ mod tests {
         action.resources.processes = Some(Processes::PerSubmission(81));
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
@@ -745,7 +786,7 @@ mod tests {
         action.resources.gpus_per_process = Some(1);
 
         let script = slurm
-            .make_script(&action, &directories, &PathBuf::default(), &HashMap::new())
+            .make_script(&action, &directories, Path::new(""), &HashMap::new(), &[])
             .expect("valid script");
         println!("{script}");
 
